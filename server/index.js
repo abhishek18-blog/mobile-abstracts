@@ -49,31 +49,48 @@ const allowedOrigins = [
   'http://localhost:5174',
   'http://localhost:3000',
   process.env.FRONTEND_URL,
+  process.env.BACKEND_URL,
+  process.env.RENDER_EXTERNAL_URL,
   'https://abstracts-research-hub.vercel.app',
+  'https://abstracts-researchhub.onrender.com',
 ].filter(Boolean);
 
-app.use(cors({
-  origin: (origin, callback) => {
-    // Allow requests with no origin (like mobile apps or curl requests)
-    if (!origin) return callback(null, true);
+const normalizedAllowedOrigins = allowedOrigins.map((allowed) => allowed.replace(/\/$/, ''));
 
-    const isAllowed = allowedOrigins.some(allowed => {
-      if (!allowed) return false;
-      // Remove trailing slash for comparison
-      const normalizedAllowed = allowed.replace(/\/$/, '');
-      const normalizedOrigin = origin.replace(/\/$/, '');
-      return normalizedAllowed === normalizedOrigin;
-    });
-
-    if (isAllowed || process.env.NODE_ENV === 'development') {
-      callback(null, true);
-    } else {
-      callback(new Error('Not allowed by CORS'));
+/**
+ * Resolves CORS options per request so both HTTP clients and React Native WebSockets
+ * (which automatically send an Origin matching the server host) are permitted when
+ * explicitly allowlisted or same-origin, while unknown cross-site origins are rejected.
+ */
+function createCorsOptionsDelegate(methods) {
+  return (req, callback) => {
+    const origin = req.headers?.origin;
+    if (!origin || process.env.NODE_ENV === 'development') {
+      return callback(null, { origin: true, methods, credentials: true });
     }
-  },
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  credentials: true,
-}));
+
+    const normalizedOrigin = origin.replace(/\/$/, '');
+    const isExplicitlyAllowed = normalizedAllowedOrigins.includes(normalizedOrigin);
+
+    const host = req.headers?.host;
+    const rawForwardedProto = req.headers?.['x-forwarded-proto'];
+    const forwardedProto = typeof rawForwardedProto === 'string'
+      ? rawForwardedProto.split(',')[0].trim()
+      : '';
+    const proto = (forwardedProto === 'https' || forwardedProto === 'http')
+      ? forwardedProto
+      : (req.socket?.encrypted ? 'https' : 'http');
+    const isSameOrigin = Boolean(host && normalizedOrigin === `${proto}://${host}`);
+
+    if (isExplicitlyAllowed || isSameOrigin) {
+      return callback(null, { origin: true, methods, credentials: true });
+    }
+
+    return callback(new Error('Not allowed by CORS'));
+  };
+}
+
+app.use(cors(createCorsOptionsDelegate(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use(requestLogger);
@@ -181,17 +198,7 @@ app.use(errorHandler);
 // ─── Start Server + Socket.IO ────────────────────────────────────
 const httpServer = http.createServer(app);
 const io = new Server(httpServer, {
-  cors: {
-    origin: (origin, callback) => {
-      if (!origin || process.env.NODE_ENV === 'development') return callback(null, true);
-      const isAllowed = allowedOrigins.some(allowed =>
-        allowed && allowed.replace(/\/$/, '') === origin.replace(/\/$/, '')
-      );
-      return isAllowed ? callback(null, true) : callback(new Error('Not allowed by CORS'));
-    },
-    methods: ['GET', 'POST'],
-    credentials: true,
-  },
+  cors: createCorsOptionsDelegate(['GET', 'POST']),
   transports: ['websocket', 'polling'],
 });
 
