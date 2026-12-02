@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import {
   getAllCommunities,
   getCommunityById,
@@ -26,7 +26,7 @@ const router = Router();
 const postRateLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // Timeframe: 1 minute window
   max: 30, // Allow normal chat bursts per user without dropping messages
-  keyGenerator: (req) => String(req.userId || req.ip),
+  keyGenerator: (req) => (req.userId ? String(req.userId) : ipKeyGenerator(req.ip || 'unknown')),
   message: { success: false, error: 'Too many messages sent, please wait a moment' },
   standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers to the client
   legacyHeaders: false, // Disable the deprecated `X-RateLimit-*` headers
