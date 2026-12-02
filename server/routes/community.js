@@ -25,8 +25,9 @@ const router = Router();
 // This prevents malicious actors or bots from flooding the community chat with spam or causing a Denial of Service (DoS).
 const postRateLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // Timeframe: 1 minute window
-  max: 5, // Maximum allowed: Limit each IP to 5 posts per minute
-  message: { success: false, error: 'Too many posts created from this IP, please try again after a minute' },
+  max: 30, // Allow normal chat bursts per user without dropping messages
+  keyGenerator: (req) => String(req.userId || req.ip),
+  message: { success: false, error: 'Too many messages sent, please wait a moment' },
   standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers to the client
   legacyHeaders: false, // Disable the deprecated `X-RateLimit-*` headers
 });

@@ -15,7 +15,7 @@ const router = express.Router();
 // ============================================================================
 const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // Limit each IP to 5 auth requests per `window`
+  max: 100, // Limit each IP to 100 auth requests per `window` to prevent locking out legitimate users
   skipFailedRequests: false, // Ensure failed attempts are counted against the limit
   message: { success: false, error: 'Too many login attempts from this IP, please try again after 15 minutes' },
   standardHeaders: true,

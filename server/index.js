@@ -1,4 +1,7 @@
 import express from 'express';
+import http from 'http';
+import { Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -10,6 +13,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { initializeDatabase } from './database.js';
+import { CommunityMember } from './models/index.js';
 import { authMiddleware, csrfProtection, errorHandler, requestLogger } from './middleware/index.js';
 
 import papersRoutes from './routes/papers.js';
@@ -139,7 +143,7 @@ app.all('/', (req, res) => {
   res.status(200).json({
     success: true,
     message: 'Abstracts API Server is running',
-    version: '1.0.0',
+    version: '2.0.0',
     timestamp: new Date().toISOString(),
   });
 });
@@ -148,7 +152,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     success: true,
     message: 'Abstracts API is running',
-    version: '1.0.0',
+    version: '2.0.0',
     timestamp: new Date().toISOString(),
   });
 });
@@ -174,10 +178,58 @@ app.use('/api/*', (req, res) => {
 // ─── Error Handler ───────────────────────────────────────────────
 app.use(errorHandler);
 
-// ─── Start Server ────────────────────────────────────────────────
-// seedDatabase(); // we might not want to seed automatically, wait for migration
+// ─── Start Server + Socket.IO ────────────────────────────────────
+const httpServer = http.createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: (origin, callback) => {
+      if (!origin || process.env.NODE_ENV === 'development') return callback(null, true);
+      const isAllowed = allowedOrigins.some(allowed =>
+        allowed && allowed.replace(/\/$/, '') === origin.replace(/\/$/, '')
+      );
+      return isAllowed ? callback(null, true) : callback(new Error('Not allowed by CORS'));
+    },
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+  transports: ['websocket', 'polling'],
+});
 
-app.listen(PORT, '0.0.0.0', () => {
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '');
+  if (!token) return next(new Error('Authentication required'));
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    socket.userId = decoded.id;
+    next();
+  } catch {
+    next(new Error('Invalid or expired token'));
+  }
+});
+
+io.on('connection', (socket) => {
+  socket.on('join_community', async (communityId) => {
+    try {
+      if (!communityId || typeof communityId !== 'string') return;
+      const isMember = await CommunityMember.findOne({ community_id: communityId, user_id: socket.userId });
+      if (isMember) {
+        socket.join(`community:${communityId}`);
+      }
+    } catch (err) {
+      console.warn('Socket join_community error:', err?.message);
+    }
+  });
+
+  socket.on('leave_community', (communityId) => {
+    if (communityId && typeof communityId === 'string') {
+      socket.leave(`community:${communityId}`);
+    }
+  });
+});
+
+app.set('io', io);
+
+httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`📡 Server listening on port ${PORT}`);
 
   // Initialize Database asynchronously after server is up
