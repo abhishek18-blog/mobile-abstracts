@@ -25,7 +25,6 @@ import {
   Paperclip,
   Send,
   BookOpen,
-  Tag,
   Lock,
   ArrowLeft,
   Search,
@@ -33,18 +32,26 @@ import {
   CheckCheck,
   Shield,
   Trash2,
-  Info,
-  Crown,
   UserCheck,
   UserMinus,
   MoreVertical,
-  Sparkles,
   Compass,
   FlaskConical,
   Brain,
 } from 'lucide-react-native';
 import { Community, CommunityPost, Paper, CommunityMemberInfo } from '../types';
 import { communityApi, papersApi, cachePapers, OFFLINE_SAVED_PAPERS_KEY } from '../services/api';
+import {
+  getCommunitiesFromDb,
+  saveCommunitiesListToDb,
+  getCommunityDetailFromDb,
+  saveCommunityDetailToDb,
+  upsertMessageToDb,
+  deleteMessageFromDb,
+  deleteCommunityFromDb,
+  getHiddenMessageIdsFromDb,
+  hideMessageForUserInDb,
+} from '../services/chatDatabase';
 import { getSocket } from '../services/socketService';
 import { encryptionService } from '../services/encryptionService';
 import { notificationService } from '../services/notificationService';
@@ -53,10 +60,7 @@ import { useAuth } from '../context/AuthContext';
 import { PaperCard } from '../components/PaperCard';
 import { CommunitiesIllustration } from '../components/HeaderIllustrations';
 
-const OFFLINE_COMMUNITIES_KEY = 'offline_communities';
-const OFFLINE_COMMUNITY_DETAIL_PREFIX = 'offline_community_detail_';
 const SEEN_COMMUNITY_POSTS_KEY = 'seen_community_posts_ids';
-const HIDDEN_COMMUNITY_POSTS_KEY_PREFIX = 'hidden_community_posts_';
 
 interface CommunityScreenProps {
   onSelectPaper?: (paperId: string) => void;
@@ -125,12 +129,12 @@ const sortPostsChronological = (posts: CommunityPost[]): CommunityPost[] => {
   return [...posts].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 };
 
-// Persist community detail + messages + attached papers to AsyncStorage for offline/instant load
+// Persist community detail + messages + attached papers to local SQLite DB for offline/instant load
 const persistCommunityDetailCache = (community: Community) => {
   if (!community?.id) return;
   const cacheablePosts = (community.posts || []).filter(p => p.status !== 'sending');
   const payload: Community = { ...community, posts: cacheablePosts };
-  AsyncStorage.setItem(`${OFFLINE_COMMUNITY_DETAIL_PREFIX}${community.id}`, JSON.stringify(payload)).catch(() => {});
+  saveCommunityDetailToDb(payload).catch(() => {});
 
   const attachedPapers = cacheablePosts.flatMap(p => p.papers || []).filter(Boolean) as Paper[];
   if (attachedPapers.length > 0) {
@@ -355,7 +359,10 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
   const [communities, setCommunities] = useState<Community[]>([]);
   const [selectedCommunity, setSelectedCommunity] = useState<Community | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const activeCommunityLoadIdRef = useRef<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchVisible, setIsSearchVisible] = useState(false);
   const [filterTab, setFilterTab] = useState<'all' | 'joined'>('all');
@@ -409,21 +416,14 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
     selectedCommunityRef.current = selectedCommunity;
   }, [selectedCommunity]);
 
-  const hiddenPostsStorageKey = `${HIDDEN_COMMUNITY_POSTS_KEY_PREFIX}${user?.id || 'guest'}`;
+  const currentUserIdKey = String(user?.id || 'guest');
 
   useEffect(() => {
     hiddenPostIdsRef.current = new Set();
-    AsyncStorage.getItem(hiddenPostsStorageKey).then(raw => {
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((id: string) => hiddenPostIdsRef.current.add(String(id)));
-          }
-        } catch {}
-      }
+    getHiddenMessageIdsFromDb(currentUserIdKey).then(ids => {
+      ids.forEach((id) => hiddenPostIdsRef.current.add(String(id)));
     }).catch(() => {});
-  }, [hiddenPostsStorageKey]);
+  }, [currentUserIdKey]);
 
   // Track active open community so foreground notifications don't fire for the chat user is reading
   useEffect(() => {
@@ -481,6 +481,9 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
   }, [selectedCommunity?.id]);
 
   const handleBackFromChat = () => {
+    activeCommunityLoadIdRef.current = null;
+    setLoadingChat(false);
+    setChatLoadError(null);
     Animated.timing(chatTransitionAnim, {
       toValue: 0,
       duration: 150,
@@ -546,36 +549,61 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
     return sortPostsChronological([...serverPosts, ...remainingPending]);
   };
 
-  const selectCommunityWithDetails = async (communityId: string) => {
+  const selectCommunityWithDetails = useCallback(async (communityId: string, previewCommunity?: Community) => {
     if (isGuest) {
-      promptGuestSignIn();
+      promptGuestSignIn(previewCommunity?.name);
       return;
     }
 
+    activeCommunityLoadIdRef.current = communityId;
+    setChatLoadError(null);
+    let loadedFromCache = false;
+
     try {
-      // 1. Instant Cache Fallback: Load saved community details immediately
-      let loadedFromCache = false;
-      const cachedDetail = await AsyncStorage.getItem(`${OFFLINE_COMMUNITY_DETAIL_PREFIX}${communityId}`);
-      if (cachedDetail) {
-        try {
-          const parsed: Community = JSON.parse(cachedDetail);
-          if (parsed && parsed.id === communityId) {
-            loadedFromCache = true;
-            const visibleCachedPosts = (parsed.posts || []).filter(p => !hiddenPostIdsRef.current.has(String(p.id)));
-            setSelectedCommunity({ ...parsed, posts: visibleCachedPosts });
-            chatTransitionAnim.setValue(1);
-            visibleCachedPosts.forEach((p) => seenPostIdsRef.current.add(p.id));
-            setTimeout(() => {
-              flatListRef.current?.scrollToEnd({ animated: false });
-            }, 60);
-          }
-        } catch {}
+      // 1. Instant SQLite Load: Load saved community details & old messages from phone SQLite DB (WhatsApp-style)
+      const cachedDetail = await getCommunityDetailFromDb(communityId);
+      if (activeCommunityLoadIdRef.current !== communityId) return;
+
+      if (cachedDetail && cachedDetail.id === communityId) {
+        const visibleCachedPosts = (cachedDetail.posts || []).filter(p => !hiddenPostIdsRef.current.has(String(p.id)));
+        if (visibleCachedPosts.length > 0 || (cachedDetail.members && cachedDetail.members.length > 0)) {
+          loadedFromCache = true;
+          setSelectedCommunity({ ...cachedDetail, posts: visibleCachedPosts });
+          setLoadingChat(false);
+          chatTransitionAnim.setValue(1);
+          visibleCachedPosts.forEach((p) => seenPostIdsRef.current.add(p.id));
+          setTimeout(() => {
+            flatListRef.current?.scrollToEnd({ animated: false });
+          }, 60);
+        }
       }
 
-      // 2. Network Fetch: Fetch fresh data from server
+      // If no cached detail exists yet, open the chat view immediately with preview metadata & spinner
+      if (!loadedFromCache) {
+        setLoadingChat(true);
+        if (previewCommunity) {
+          setSelectedCommunity({
+            ...previewCommunity,
+            posts: previewCommunity.posts || [],
+            members: previewCommunity.members || [],
+          });
+          chatTransitionAnim.setValue(0);
+          Animated.timing(chatTransitionAnim, {
+            toValue: 1,
+            duration: 180,
+            useNativeDriver: true,
+          }).start();
+        }
+      }
+
+      // 2. Network Sync: Fetch latest messages from server in background without blocking cached view
       const res = await communityApi.getById(communityId);
+      if (activeCommunityLoadIdRef.current !== communityId) return;
+
       if (res.success && res.data) {
         const decryptedPosts = await decryptPosts(res.data.posts || [], communityId);
+        if (activeCommunityLoadIdRef.current !== communityId) return;
+
         // Sort chronologically: oldest at top, latest at bottom
         const sorted = sortPostsChronological(decryptedPosts).filter(
           p => !hiddenPostIdsRef.current.has(String(p.id))
@@ -595,9 +623,11 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
             community_role: (res.data.isAdmin || isCreator) ? 'admin' : 'member',
           }];
         }
-        const updatedCommunity = { ...res.data, members, posts: mergeWithPendingPosts(sorted, selectedCommunity?.posts) };
+        const existingPosts = selectedCommunityRef.current?.id === communityId ? selectedCommunityRef.current.posts : [];
+        const updatedCommunity = { ...res.data, members, posts: mergeWithPendingPosts(sorted, existingPosts) };
         setSelectedCommunity(updatedCommunity);
-        if (!loadedFromCache) {
+        setChatLoadError(null);
+        if (!loadedFromCache && !previewCommunity) {
           chatTransitionAnim.setValue(0);
           Animated.timing(chatTransitionAnim, {
             toValue: 1,
@@ -606,39 +636,80 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           }).start();
         }
 
-        // Cache community detail + attached papers
+        // Cache community detail + attached papers locally for offline viewing
         persistCommunityDetailCache(updatedCommunity);
 
         // Scroll to the bottom showing the latest messages
         setTimeout(() => {
           flatListRef.current?.scrollToEnd({ animated: false });
         }, 120);
+      } else {
+        const errMsg = loadedFromCache
+          ? 'Offline · Showing saved chats'
+          : (res.error || 'Could not reach server. Connect to internet and tap Retry.');
+        setChatLoadError(errMsg);
+        if (!loadedFromCache && !previewCommunity) {
+          Alert.alert('Unable to Open Chat', errMsg);
+        }
       }
-    } catch (err) {
-      console.warn('Failed to load community details:', err);
+    } catch (err: any) {
+      if (activeCommunityLoadIdRef.current === communityId) {
+        const errMsg = loadedFromCache
+          ? 'Offline · Showing saved chats'
+          : (err?.message || 'Could not reach server. Connect to internet and tap Retry.');
+        setChatLoadError(errMsg);
+        console.warn('Failed to load community details:', err);
+      }
+    } finally {
+      if (activeCommunityLoadIdRef.current === communityId) {
+        setLoadingChat(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, [isGuest, user]);
 
-  const handleCommunityPress = (community: Community) => {
+  const handleCommunityPress = useCallback((community: Community) => {
     if (isGuest) {
       promptGuestSignIn(community.name);
       return;
     }
-    selectCommunityWithDetails(community.id);
+    selectCommunityWithDetails(community.id, community);
+  }, [isGuest, selectCommunityWithDetails]);
+
+  // Pre-cache decrypted chat history for joined communities into SQLite so old chats are available offline (WhatsApp-style)
+  const prefetchCommunitiesForOffline = async (list: Community[]) => {
+    if (isGuest) return;
+    const targets = list.filter(c => c && c.id && !c.id.startsWith('comm-') && c.isMember);
+    for (const comm of targets) {
+      try {
+        const detailRes = await communityApi.getById(comm.id);
+        if (detailRes.success && detailRes.data) {
+          const decrypted = await decryptPosts(detailRes.data.posts || [], comm.id);
+          const sorted = sortPostsChronological(decrypted).filter(
+            p => !hiddenPostIdsRef.current.has(String(p.id))
+          );
+          let existingCachedPosts: CommunityPost[] = [];
+          try {
+            const dbCached = await getCommunityDetailFromDb(comm.id);
+            existingCachedPosts = dbCached?.posts || [];
+          } catch {}
+          persistCommunityDetailCache({
+            ...comm,
+            ...detailRes.data,
+            posts: mergeWithPendingPosts(sorted, existingCachedPosts),
+          });
+        }
+      } catch {}
+    }
   };
 
   const fetchCommunities = async () => {
     try {
-      // 1. Instant offline cache load
-      const cached = await AsyncStorage.getItem(OFFLINE_COMMUNITIES_KEY);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setCommunities(parsed);
-            setLoading(false);
-          }
-        } catch {}
+      // 1. Instant offline SQLite load
+      const cached = await getCommunitiesFromDb();
+      if (cached.length > 0) {
+        setCommunities(cached);
+        setLoading(false);
       }
 
       // 2. Fresh network fetch
@@ -648,7 +719,7 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
         const valid = res.data.filter(c => c && c.id && !c.id.startsWith('comm-'));
         const listToUse = valid.length > 0 ? valid : res.data;
         setCommunities(listToUse);
-        await AsyncStorage.setItem(OFFLINE_COMMUNITIES_KEY, JSON.stringify(listToUse));
+        saveCommunitiesListToDb(listToUse).catch(() => {});
 
         // Initial seed of posts to prevent any historical notifications
         if (!initialSyncDoneRef.current) {
@@ -662,11 +733,14 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           initialSyncDoneRef.current = true;
         }
 
+        // Background-sync joined community chats to SQLite for offline access
+        prefetchCommunitiesForOffline(listToUse);
+
         // If a community was ALREADY open and user is not a guest, refresh its details
-        if (selectedCommunity && !isGuest) {
-          const stillExists = listToUse.find(c => c.id === selectedCommunity.id);
+        if (selectedCommunityRef.current && !isGuest) {
+          const stillExists = listToUse.find(c => c.id === selectedCommunityRef.current?.id);
           if (stillExists) {
-            await selectCommunityWithDetails(selectedCommunity.id);
+            await selectCommunityWithDetails(stillExists.id, stillExists);
           }
         }
       }
@@ -703,6 +777,7 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
       const [decrypted] = await decryptPosts([{ ...incomingPost, id: postId }], commId);
       if (!active) return;
 
+      upsertMessageToDb(commId, decrypted).catch(() => {});
       setSelectedCommunity(prev => {
         if (!prev || String(prev.id) !== commId) return prev;
         const existing = prev.posts || [];
@@ -711,7 +786,6 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           ...prev,
           posts: sortPostsChronological([...existing, decrypted]),
         };
-        persistCommunityDetailCache(nextCommunity);
         return nextCommunity;
       });
 
@@ -726,13 +800,13 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
       if (!active || !payload?.postId) return;
       if (payload.communityId && String(payload.communityId) !== commId) return;
 
+      deleteMessageFromDb(payload.postId).catch(() => {});
       setSelectedCommunity(prev => {
         if (!prev || String(prev.id) !== commId) return prev;
         const nextCommunity = {
           ...prev,
           posts: (prev.posts || []).filter(p => p.id !== payload.postId),
         };
-        persistCommunityDetailCache(nextCommunity);
         return nextCommunity;
       });
     };
@@ -828,26 +902,45 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           for (const comm of joined) {
             const detailRes = await communityApi.getById(comm.id);
             if (detailRes.success && detailRes.data && detailRes.data.posts) {
+              // Also keep offline chat cache fresh in background
+              const allDecrypted = await decryptPosts(detailRes.data.posts, comm.id);
+              const chronological = sortPostsChronological(allDecrypted).filter(
+                p => !hiddenPostIdsRef.current.has(String(p.id))
+              );
+              let existingCachedPosts: CommunityPost[] = [];
+              try {
+                const dbCached = await getCommunityDetailFromDb(comm.id);
+                existingCachedPosts = dbCached?.posts || [];
+              } catch {}
+              persistCommunityDetailCache({
+                ...comm,
+                ...detailRes.data,
+                posts: mergeWithPendingPosts(chronological, existingCachedPosts),
+              });
+
               const isFirstSeedForComm = !seededCommunitiesRef.current.has(comm.id);
               seededCommunitiesRef.current.add(comm.id);
 
-              const unseen = detailRes.data.posts.filter(p => !seenPostIdsRef.current.has(p.id));
+              const unseen = chronological.filter(p => !seenPostIdsRef.current.has(p.id));
               if (unseen.length > 0) {
                 if (isFirstSeedForComm) {
                   // Silently mark historical posts as seen on first check so opening the app never replays old notifications
                   unseen.forEach(p => seenPostIdsRef.current.add(p.id));
                   AsyncStorage.setItem(SEEN_COMMUNITY_POSTS_KEY, JSON.stringify(Array.from(seenPostIdsRef.current))).catch(() => {});
                 } else {
-                  const decrypted = await decryptPosts(unseen, comm.id);
                   let newlySeenAdded = false;
-                  decrypted.forEach(p => {
+                  unseen.forEach(p => {
                     seenPostIdsRef.current.add(p.id);
                     newlySeenAdded = true;
+                    const authorId =
+                      typeof p.user_id === 'object' && p.user_id !== null
+                        ? ((p.user_id as any).id || (p.user_id as any)._id)
+                        : (p.user_id || (p.author as any)?.id);
                     const isOwn =
                       p.author?.avatar_initials === 'ME' ||
                       p.author?.name === 'You (Researcher)' ||
-                      (user && p.author?.name === user.name) ||
-                      (user && p.user_id === user.id);
+                      (user && authorId && String(authorId) === String(user.id)) ||
+                      (user && !authorId && p.author?.name === user.name);
 
                     const postTime = p.created_at ? new Date(p.created_at).getTime() : 0;
                     const isNewInSession = postTime >= sessionStartTimeRef.current;
@@ -1006,8 +1099,8 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           posts: [],
         };
 
-        // Cache the newly created community immediately
-        AsyncStorage.setItem(`${OFFLINE_COMMUNITY_DETAIL_PREFIX}${rawId}`, JSON.stringify(newCommData)).catch(() => {});
+        // Cache the newly created community in SQLite immediately
+        persistCommunityDetailCache(newCommData);
 
         setSelectedCommunity(newCommData);
         chatTransitionAnim.setValue(0);
@@ -1042,7 +1135,7 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
             try {
               const res = await communityApi.deleteCommunity(selectedCommunity.id);
               if (res.success) {
-                AsyncStorage.removeItem(`${OFFLINE_COMMUNITY_DETAIL_PREFIX}${selectedCommunity.id}`).catch(() => {});
+                deleteCommunityFromDb(selectedCommunity.id).catch(() => {});
                 Alert.alert('Deleted', 'Community has been deleted.');
                 setIsInfoModalOpen(false);
                 setSelectedCommunity(null);
@@ -1231,13 +1324,15 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
       }
     }
 
-    // Keep message visible as 'failed' so the user can tap to retry instead of losing it
+    // Keep message visible as 'failed' and persist to local cache so user can retry even after reopening offline
     setSelectedCommunity(prev => {
       if (!prev) return null;
-      return {
+      const nextCommunity = {
         ...prev,
-        posts: (prev.posts || []).map(p => p.id === tempPostId ? { ...p, status: 'failed' } : p)
+        posts: (prev.posts || []).map(p => p.id === tempPostId ? { ...p, status: 'failed' as const } : p)
       };
+      persistCommunityDetailCache(nextCommunity);
+      return nextCommunity;
     });
     Alert.alert('Message Not Sent', `${lastError} Tap the failed message to retry.`);
   };
@@ -1351,10 +1446,9 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
     const removeLocally = (persistHidden: boolean) => {
       if (persistHidden) {
         hiddenPostIdsRef.current.add(String(postId));
-        AsyncStorage.setItem(
-          hiddenPostsStorageKey,
-          JSON.stringify(Array.from(hiddenPostIdsRef.current))
-        ).catch(() => {});
+        hideMessageForUserInDb(currentUserIdKey, postId).catch(() => {});
+      } else {
+        deleteMessageFromDb(postId).catch(() => {});
       }
       setSelectedCommunity(prev => {
         if (!prev) return prev;
@@ -1362,7 +1456,6 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
           ...prev,
           posts: prev.posts?.filter(p => p.id !== postId)
         };
-        persistCommunityDetailCache(nextCommunity);
         return nextCommunity;
       });
     };
@@ -1404,7 +1497,7 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
       isOwnMessage ? 'Do you want to delete this message?' : 'Hide this message from your view?',
       buttons
     );
-  }, [hiddenPostsStorageKey]);
+  }, [currentUserIdKey]);
 
   // Button text/icon dynamic styling matching black/white theme
   const primaryBtnTextColor = theme === 'dark' ? '#000000' : '#ffffff';
@@ -1448,7 +1541,7 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
         onOptions={handleCommunityOptions}
       />
     );
-  }, [user, colors, theme]);
+  }, [user, colors, theme, handleCommunityPress]);
 
   return (
     <View
@@ -1542,6 +1635,18 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
             </TouchableOpacity>
           </View>
 
+          {chatLoadError && (
+            <TouchableOpacity
+              style={[styles.chatErrorBanner, { backgroundColor: colors.card, borderBottomColor: colors.border }]}
+              onPress={() => selectCommunityWithDetails(selectedCommunity.id, selectedCommunity)}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.chatErrorBannerText, { color: colors.textMuted }]} numberOfLines={1}>
+                {chatLoadError} · Tap to retry
+              </Text>
+            </TouchableOpacity>
+          )}
+
           {/* Posts List */}
           <FlatList<CommunityPost>
             ref={flatListRef}
@@ -1583,15 +1688,40 @@ export const CommunityScreen: React.FC<CommunityScreenProps> = ({
               />
             }
             ListEmptyComponent={
-              <View style={styles.emptyChatState}>
-                <View style={[styles.emptyChatCircle, { backgroundColor: colors.primary + '14' }]}>
-                  <BookOpen size={32} color={colors.primary} />
+              loadingChat ? (
+                <View style={styles.emptyChatState}>
+                  <ActivityIndicator size="large" color={colors.primary} />
+                  <Text style={[styles.emptyChatDesc, { color: colors.textMuted, marginTop: 12 }]}>
+                    Loading messages...
+                  </Text>
                 </View>
-                <Text style={[styles.emptyChatTitle, { color: colors.text }]}>No Messages Yet</Text>
-                <Text style={[styles.emptyChatDesc, { color: colors.textMuted }]}>
-                  Send the first message or attach a paper to start discussions in this community.
-                </Text>
-              </View>
+              ) : chatLoadError ? (
+                <View style={styles.emptyChatState}>
+                  <View style={[styles.emptyChatCircle, { backgroundColor: '#ef444418' }]}>
+                    <BookOpen size={32} color="#ef4444" />
+                  </View>
+                  <Text style={[styles.emptyChatTitle, { color: colors.text }]}>Couldn't Load Messages</Text>
+                  <Text style={[styles.emptyChatDesc, { color: colors.textMuted }]}>
+                    {chatLoadError}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.chatRetryBtn, { backgroundColor: colors.primary }]}
+                    onPress={() => selectCommunityWithDetails(selectedCommunity.id, selectedCommunity)}
+                  >
+                    <Text style={[styles.chatRetryBtnText, { color: primaryBtnTextColor }]}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={styles.emptyChatState}>
+                  <View style={[styles.emptyChatCircle, { backgroundColor: colors.primary + '14' }]}>
+                    <BookOpen size={32} color={colors.primary} />
+                  </View>
+                  <Text style={[styles.emptyChatTitle, { color: colors.text }]}>No Messages Yet</Text>
+                  <Text style={[styles.emptyChatDesc, { color: colors.textMuted }]}>
+                    Send the first message or attach a paper to start discussions in this community.
+                  </Text>
+                </View>
+              )
             }
           />
 
@@ -3003,6 +3133,26 @@ const styles = StyleSheet.create({
   deleteCommunityBtnText: {
     color: '#ef4444',
     fontSize: 14,
+    fontWeight: '700',
+  },
+  chatErrorBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    alignItems: 'center',
+  },
+  chatErrorBannerText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  chatRetryBtn: {
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 9,
+    borderRadius: 18,
+  },
+  chatRetryBtnText: {
+    fontSize: 13,
     fontWeight: '700',
   },
 });

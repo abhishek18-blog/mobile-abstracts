@@ -37,7 +37,7 @@ const getDynamicApiUrl = () => {
     }
   }
 
-  return 'http://10.212.88.103:3001/api';
+  return 'http://localhost:3001/api';
 };
 
 export const DEFAULT_API_URL = getDynamicApiUrl();
@@ -267,12 +267,19 @@ AsyncStorage.getItem(OFFLINE_COMMUNITIES_KEY).then((raw) => {
 
 export const persistLocalCommunities = async (comms: Community[]) => {
   try {
+    const existingById = new Map(localCommunities.map(c => [String(c.id), c]));
     const valid = (comms || []).filter(c => c && (c.id || (c as any)._id));
-    localCommunities = valid.map(c => ({
-      ...c,
-      id: String(c.id || (c as any)._id),
-      posts: c.posts || [],
-    }));
+    localCommunities = valid.map(c => {
+      const id = String(c.id || (c as any)._id);
+      const prev = existingById.get(id);
+      return {
+        ...prev,
+        ...c,
+        id,
+        posts: c.posts && c.posts.length > 0 ? c.posts : (prev?.posts || c.posts || []),
+        members: c.members && c.members.length > 0 ? c.members : (prev?.members || c.members),
+      };
+    });
     await AsyncStorage.setItem(OFFLINE_COMMUNITIES_KEY, JSON.stringify(localCommunities));
   } catch {}
 };
@@ -283,6 +290,8 @@ async function request<T>(
 ): Promise<ApiResponse<T>> {
   const token = await AsyncStorage.getItem('token');
   const url = `${currentApiUrl}${endpoint}`;
+  const method = (options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 2 : 1;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -290,33 +299,50 @@ async function request<T>(
     ...(options.headers as Record<string, string> || {}),
   };
 
-  const controller = new AbortController();
-  // 15-second timeout to allow sleeping cloud backends (Render free tier) and mobile networks to respond
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  let lastErr: any = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    // 35-second timeout to handle slow mobile networks and cloud cold starts/restarts
+    const timeoutId = setTimeout(() => controller.abort(), 35000);
 
-  try {
-    const response = await fetch(url, {
-      ...options,
-      headers,
-      signal: options.signal || controller.signal,
-    });
-    clearTimeout(timeoutId);
+    try {
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        signal: options.signal || controller.signal,
+      });
+      clearTimeout(timeoutId);
 
-    const json = await response.json();
+      const json = await response.json();
 
-    if (!response.ok) {
-      if (response.status === 401) {
-        await AsyncStorage.removeItem('token');
+      if (!response.ok) {
+        if (response.status === 401) {
+          await AsyncStorage.removeItem('token');
+        }
+        const err: any = new Error(json.error || `Request failed with status ${response.status}`);
+        err.status = response.status;
+        throw err;
       }
-      throw new Error(json.error || `Request failed with status ${response.status}`);
-    }
 
-    return json;
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    console.warn(`[Mobile API Notice] ${endpoint}: ${err.message || err}`);
-    throw err;
+      return json;
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      lastErr = err;
+      const isTransient =
+        err?.name === 'AbortError' ||
+        err?.message === 'Aborted' ||
+        err?.message?.includes('Network request failed') ||
+        (err?.status && err.status >= 502 && err.status <= 504);
+
+      if (attempt < maxAttempts && isTransient && !options.signal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        continue;
+      }
+      console.warn(`[Mobile API Notice] ${endpoint}: ${err.message || err}`);
+      throw err;
+    }
   }
+  throw lastErr;
 }
 
 // ─── Papers API ─────────────────────────────────────────────────────────────
@@ -1179,6 +1205,11 @@ export const communityApi = {
   },
 
   getById: async (id: string): Promise<ApiResponse<Community>> => {
+    if (id.startsWith('comm-') || id.startsWith('local-comm-')) {
+      const found = localCommunities.find(c => c.id === id);
+      if (found) return { success: true, data: found };
+      return { success: false, error: 'Community not found' };
+    }
     try {
       const res = await request<Community>(`/community/${id}`);
       if (res.success && res.data) {
@@ -1192,12 +1223,7 @@ export const communityApi = {
       }
       return res;
     } catch (err: any) {
-      // Look up offline cache ONLY for the requested ID; never mask 404 with localCommunities[0]
-      const found = localCommunities.find(c => c.id === id);
-      if (found) {
-        return { success: true, data: found };
-      }
-      return { success: false, error: err?.message || 'Community not found' };
+      return { success: false, error: err?.message || 'Failed to load community chat from server' };
     }
   },
 
