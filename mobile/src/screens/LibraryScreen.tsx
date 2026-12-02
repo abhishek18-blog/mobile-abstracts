@@ -17,7 +17,6 @@ import { Folder, Bookmark, Plus, BookMarked, X, ArrowLeft, Trash2, WifiOff, Chev
 import { Paper, Project } from '../types';
 import { papersApi, projectsApi, cachePapers, MOCK_PAPERS } from '../services/api';
 import { PaperCard } from '../components/PaperCard';
-import { BooksIllustration } from '../components/HeaderIllustrations';
 import { useTheme } from '../context/ThemeContext';
 
 // ─── Offline Cache Keys ──────────────────────────────────────────────────────

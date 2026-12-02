@@ -4,11 +4,9 @@ import {
   Bookmark,
   BookOpen,
   Award,
-  ChevronDown,
   ChevronUp,
   ChevronRight,
   Calendar,
-  Sparkles,
   GitBranch,
   Terminal,
   Code,
@@ -75,7 +73,6 @@ export const PaperCard: React.FC<PaperCardProps> = ({ paper, onPress, onToggleSa
   const { colors, theme } = useTheme();
   const [isExpanded, setIsExpanded] = useState(false);
   const abstractContent = getAbstractText(paper);
-  const isLongAbstract = abstractContent.length > 180;
   const isDark = theme === 'dark';
   
   const cleanTags = (paper.tags || []).filter(

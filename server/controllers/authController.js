@@ -19,6 +19,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/index.js';
 import admin from '../firebaseAdmin.js';
+import { findUserByEmail } from '../utils/userLookup.js';
 
 // JWT_SECRET is a private key used to sign tokens.
 // Never share this! Tokens signed with this key prove the user is authenticated.
@@ -55,10 +56,11 @@ export const register = async (req, res) => {
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, error: 'name, email, and password are required' });
     }
+    const normalizedEmail = email.toLowerCase().trim();
     if (name.length > 100) {
       return res.status(400).json({ success: false, error: 'Name must be 100 characters or fewer' });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ success: false, error: 'Invalid email format' });
     }
     if (password.length < 8) {
@@ -69,7 +71,7 @@ export const register = async (req, res) => {
     const safeRole = ALLOWED_ROLES.includes(role) ? role : 'Student';
 
     // Step 2: Check if an account with this email already exists
-    const existing = await User.findOne({ email });
+    const existing = await findUserByEmail(normalizedEmail);
     if (existing) {
       return res.status(400).json({ success: false, error: 'User already exists' });
     }
@@ -79,10 +81,11 @@ export const register = async (req, res) => {
 
     // Step 4: Create the new user document in MongoDB
     const user = new User({
-      name, email,
+      name: name.trim(),
+      email: normalizedEmail,
       password: hashedPassword,
       role: safeRole,
-      avatar_initials: avatar_initials || (name ? name.substring(0, 2).toUpperCase() : 'U')
+      avatar_initials: avatar_initials || (name ? name.trim().substring(0, 2).toUpperCase() : 'U')
     });
     
     await user.save();

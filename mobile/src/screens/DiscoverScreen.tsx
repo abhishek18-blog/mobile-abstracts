@@ -32,8 +32,8 @@ import {
   Star,
   Clock,
 } from 'lucide-react-native';
-import { Paper, ExternalPaper, Project } from '../types';
-import { papersApi, searchApi, projectsApi, cachePapers, getAbstractText } from '../services/api';
+import { Paper, Project } from '../types';
+import { papersApi, projectsApi, cachePapers, getAbstractText } from '../services/api';
 import { PaperCard } from '../components/PaperCard';
 import { BooksIllustration } from '../components/HeaderIllustrations';
 import { useTheme } from '../context/ThemeContext';
@@ -61,7 +61,6 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({ onSelectPaper })
     loading,
     loadingMore,
     hasMore,
-    total,
     selectedAuthors,
     setSelectedAuthors,
     selectedYears,

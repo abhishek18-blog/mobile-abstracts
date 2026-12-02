@@ -12,13 +12,12 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { LogOut, Moon, Sun, Layers, Plus, X, Camera, Trash2, Image as ImageIcon, Check, UserCheck, Bell, Smartphone, Sparkles, Info } from 'lucide-react-native';
+import { LogOut, Moon, Sun, Layers, X, Camera, Trash2, Image as ImageIcon, Check, UserCheck, Bell } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useInterests } from '../context/InterestsContext';
 import { userApi } from '../services/api';
 import { notificationService, NotificationPrefs } from '../services/notificationService';
-import Constants from 'expo-constants';
 
 const AVAILABLE_INTERESTS = [
   'Machine Learning',

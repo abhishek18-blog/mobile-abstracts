@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/index.js';
+import { findUserByEmail } from '../utils/userLookup.js';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
@@ -26,7 +27,7 @@ export const googleMobileLogin = async (req, res) => {
     
     const normalizedEmail = email.toLowerCase().trim();
 
-    let user = await User.findOne({ email: normalizedEmail });
+    let user = await findUserByEmail(normalizedEmail);
     if (!user) {
       user = new User({
         name: name || normalizedEmail.split('@')[0],

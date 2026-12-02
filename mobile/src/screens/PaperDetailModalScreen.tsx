@@ -10,7 +10,7 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { X, Bookmark, ExternalLink, Award, Calendar, Tag, FolderPlus } from 'lucide-react-native';
+import { X, ExternalLink, Award, Calendar, Tag } from 'lucide-react-native';
 import { Paper, Project } from '../types';
 import { papersApi, projectsApi, paperCache, getAbstractText } from '../services/api';
 import { useTheme } from '../context/ThemeContext';

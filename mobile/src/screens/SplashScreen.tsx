@@ -8,7 +8,7 @@ import {
   Dimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { Sparkles, Brain, Compass, BookOpen } from 'lucide-react-native';
+import { Sparkles, Brain } from 'lucide-react-native';
 import { AbstractsLogo } from '../components/AbstractsLogo';
 
 const { width } = Dimensions.get('window');
