@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { UserProfile } from '../types';
 import { userApi } from '../services/api';
 import { notificationService } from '../services/notificationService';
+import { disconnectSocket } from '../services/socketService';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -87,6 +88,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    disconnectSocket();
     await notificationService.unregisterPushToken();
     await AsyncStorage.removeItem('token');
     await AsyncStorage.removeItem('user_profile');
@@ -97,6 +99,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const enterGuestMode = async () => {
+    disconnectSocket();
     await AsyncStorage.setItem('isGuest', 'true');
     await AsyncStorage.removeItem('token');
     await AsyncStorage.removeItem('user_profile');

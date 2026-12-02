@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Compass, Sparkles, Plus, X, WifiOff, Bot, Globe } from 'lucide-react-native';
+import { Compass, Sparkles, WifiOff, Globe } from 'lucide-react-native';
 import { Paper } from '../types';
 import { recommendationApi, papersApi, cachePapers } from '../services/api';
 import { PaperCard } from '../components/PaperCard';
@@ -70,7 +70,6 @@ export const ForYouScreen: React.FC<ForYouScreenProps> = ({ onSelectPaper }) => 
   const [papers, setPapers] = useState<Paper[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [apiSource, setApiSource] = useState<string>('');
   const [isOffline, setIsOffline] = useState<boolean>(false);
 
   // Setup interest states (for skipped onboarding)
@@ -108,7 +107,6 @@ export const ForYouScreen: React.FC<ForYouScreenProps> = ({ onSelectPaper }) => 
       if (cached) {
         cachePapers(cached);
         setPapers(cached);
-        setApiSource('Cached (Offline)');
         setLoading(false); // show cached instantly, then try network below
       }
     }
@@ -118,8 +116,6 @@ export const ForYouScreen: React.FC<ForYouScreenProps> = ({ onSelectPaper }) => 
       if (results.length > 0) {
         cachePapers(results);
         setPapers(results);
-        const src = results[0]?.tags?.[0] || 'External';
-        setApiSource(src);
         setIsOffline(false);
         // ── Persist fresh results for next offline session ──
         saveRecsToStorage(selectedInterest, results);
@@ -129,7 +125,6 @@ export const ForYouScreen: React.FC<ForYouScreenProps> = ({ onSelectPaper }) => 
         if (cached) {
           cachePapers(cached);
           setPapers(cached);
-          setApiSource('Cached (Offline)');
           setIsOffline(true);
         }
       }
@@ -140,7 +135,6 @@ export const ForYouScreen: React.FC<ForYouScreenProps> = ({ onSelectPaper }) => 
       if (cached) {
         cachePapers(cached);
         setPapers(cached);
-        setApiSource('Cached (Offline)');
         setIsOffline(true);
       }
     } finally {

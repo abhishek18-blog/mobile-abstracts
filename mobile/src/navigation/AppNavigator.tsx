@@ -30,7 +30,7 @@ type TabName = 'discover' | 'library' | 'foryou' | 'community' | 'settings';
 
 export const AppNavigator: React.FC = () => {
   const { token, isGuest, isLoading, enterGuestMode } = useAuth();
-  const { interests, hasSelected, loading: interestsLoading } = useInterests();
+  const { hasSelected, loading: interestsLoading } = useInterests();
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<TabName>('discover');
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
@@ -297,17 +297,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#EAF2FB',
-  },
-  loadingContainer: {
-    flex: 1,
-    backgroundColor: '#EAF2FB',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loadingText: {
-    color: '#64748B',
-    fontSize: 16,
-    fontWeight: '600',
   },
   screenContainer: {
     flex: 1,

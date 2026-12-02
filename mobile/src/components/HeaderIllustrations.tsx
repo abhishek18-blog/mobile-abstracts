@@ -8,7 +8,6 @@ import Svg, {
   LinearGradient,
   RadialGradient,
   Stop,
-  Rect,
 } from 'react-native-svg';
 
 /**

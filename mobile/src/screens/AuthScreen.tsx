@@ -23,7 +23,6 @@ import {
   Mail,
   User,
 } from 'lucide-react-native';
-import Constants, { ExecutionEnvironment } from 'expo-constants';
 
 // Safely load native Google Sign-In if available in native binary (e.g. custom dev build),
 // while gracefully falling back in Expo Go where native binary does not register RNGoogleSignin.

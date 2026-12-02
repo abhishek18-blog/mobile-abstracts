@@ -18,7 +18,6 @@ import {
   Search,
   BookOpen,
   FolderKanban,
-  Sparkles,
   Globe,
 } from 'lucide-react-native';
 import Svg, {
@@ -26,8 +25,6 @@ import Svg, {
   Defs,
   LinearGradient,
   Stop,
-  G,
-  Circle,
 } from 'react-native-svg';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
