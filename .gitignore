@@ -122,3 +122,8 @@ test-api.js
 server/check-db.js
 server/migrate-to-mongo.js
 postcss.config.mjs
+
+# Local UI mockups and scratch diagram exports
+ui-ref/
+mermaid.txt
+mermaid-diagram.svg
